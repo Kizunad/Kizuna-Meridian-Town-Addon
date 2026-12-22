@@ -1,0 +1,97 @@
+plugins {
+    id 'java-library'
+    alias(libs.plugins.fabric.loom)
+}
+
+group = 'dev.kizuna.meridian.town'
+version = '0.1.0'
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://maven.fabricmc.net/' }
+}
+
+java {
+    toolchain.languageVersion = JavaLanguageVersion.of(libs.versions.java.get())
+    withSourcesJar()
+}
+
+dependencies {
+    // 屋件、镇址台账、聚落登记用野外房屋的公开入口；路面和镇的路网登记用铺路；让开江湖布局用剧情的只读门面。
+    minecraft libs.minecraft
+    implementation libs.fabric.loader
+    implementation libs.fabric.api
+    compileOnly files(kizunaWorkspace.artifact('wild-houses', '', false))
+    compileOnly files(kizunaWorkspace.artifact('roads', '', false))
+    compileOnly files(kizunaWorkspace.artifact('story', 'fabric', false))
+    testImplementation libs.junit4
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = libs.versions.java.get().toInteger()
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') {
+        expand([version: project.version]) { escapeBackslash = true }
+    }
+}
+
+jar { from 'LICENSE', 'NOTICE' }
+
+apply from: new File(kizunaWorkspace.directory('framework'), 'scripts/full-assembly.gradle')
+
+sourceSets {
+    [gametest, clienttest].each {
+        it.compileClasspath += main.compileClasspath + main.output
+        it.runtimeClasspath += main.runtimeClasspath + main.output
+    }
+}
+
+// -Ptown.xxx=值 原样传给游戏，成 -Dmeridian.town.xxx；-Proads.disabled=true 关掉铺路（拍场地时不等规划）。
+def passProperties = { run ->
+    ['town.', 'roads.'].each { prefix ->
+        providers.gradlePropertiesPrefixedBy(prefix).get().each { key, value -> run.vmArg "-Dmeridian.${key}=${value}" }
+    }
+}
+
+loom {
+    mods {
+        meridian_town { sourceSet sourceSets.main }
+        meridian_town_gametest { sourceSet sourceSets.gametest }
+        meridian_town_clienttest { sourceSet sourceSets.clienttest }
+    }
+    runs {
+        gametest {
+            server()
+            source sourceSets.gametest
+            runDir providers.gradleProperty('gametestRunDir').getOrElse('build/gametest')
+            vmArg '-Dfabric-api.gametest'
+            vmArg '-Dfabric-api.gametest.report-file=build/gametest-results.xml'
+            if (providers.gradleProperty('gametestFilter').isPresent()) {
+                vmArg "-Dfabric-api.gametest.filter=${providers.gradleProperty('gametestFilter').get()}"
+            }
+            passProperties(it)
+        }
+        clientGametest {
+            // 真实地形里把镇走一遍、拍下来。测试入口不进入发行 JAR。
+            client()
+            source sourceSets.clienttest
+            runDir providers.gradleProperty('clienttestRunDir').getOrElse('build/clienttest')
+            vmArg '-Dfabric.client.gametest'
+            vmArg '-Dfabric.client.gametest.modid=meridian_town_clienttest'
+            programArgs '--width', '1280', '--height', '720'
+            passProperties(it)
+        }
+    }
+}
+
+tasks.named('runClientGametest') {
+    doFirst {
+        def directory = file(providers.gradleProperty('clienttestRunDir').getOrElse('build/clienttest'))
+        directory.mkdirs()
+        new File(directory, 'options.txt').text = 'onboardAccessibility:false\nlang:zh_cn\nrenderDistance:12\n'
+    }
+}

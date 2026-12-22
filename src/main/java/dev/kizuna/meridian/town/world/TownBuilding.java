@@ -1,0 +1,69 @@
+package dev.kizuna.meridian.town.world;
+
+import com.mojang.serialization.Codec;
+import com.mojang.serialization.codecs.RecordCodecBuilder;
+import dev.kizuna.meridian.town.layout.TownLayout;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.Vec3i;
+import net.minecraft.resources.Identifier;
+
+/**
+ * 结构 JSON 里的一类建筑。模板 nbt 照建筑工具导出的原样进仓、一格不改；正门朝向和功能点写在这张表里
+ * （由 scripts/import-buildings.py 从旁挂的 anchors.json 抄进来），坐标都是模板坐标，写脚所在的那一格。
+ */
+public record TownBuilding(String id, TownLayout.Place place, int min, int max, int weight, List<Model> models) {
+    private static final Codec<TownLayout.Place> PLACE = Codec.STRING.xmap(
+            name -> TownLayout.Place.valueOf(name.toUpperCase(Locale.ROOT)), place -> place.name().toLowerCase(Locale.ROOT));
+    public static final Codec<TownBuilding> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+            Codec.STRING.fieldOf("id").forGetter(TownBuilding::id),
+            PLACE.fieldOf("place").forGetter(TownBuilding::place),
+            Codec.INT.optionalFieldOf("min", 0).forGetter(TownBuilding::min),
+            Codec.INT.optionalFieldOf("max", 1).forGetter(TownBuilding::max),
+            Codec.INT.optionalFieldOf("weight", 0).forGetter(TownBuilding::weight),
+            Model.CODEC.listOf(1, 16).fieldOf("models").forGetter(TownBuilding::models)
+    ).apply(instance, TownBuilding::new));
+
+    /** 功能点「正门」：门板里侧、进门站的那一格。 */
+    public static final String DOOR = "door";
+
+    /**
+     * 一个样子：一份模板。
+     * @param size    模板尺寸（布局在工作线程上只看它，不为排布局去读模板）
+     * @param front   正门在模板里朝哪边
+     * @param anchors 功能点名字 → 模板坐标
+     */
+    public record Model(Identifier template, Vec3i size, Direction front, int weight, Map<String, List<BlockPos>> anchors) {
+        public static final Codec<Model> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                Identifier.CODEC.fieldOf("template").forGetter(Model::template),
+                Vec3i.CODEC.fieldOf("size").forGetter(Model::size),
+                Direction.CODEC.optionalFieldOf("front", Direction.NORTH).forGetter(Model::front),
+                Codec.INT.optionalFieldOf("weight", 1).forGetter(Model::weight),
+                Codec.unboundedMap(Codec.STRING, BlockPos.CODEC.listOf()).optionalFieldOf("anchors", Map.of()).forGetter(Model::anchors)
+        ).apply(instance, Model::new));
+
+        /** 正门那一格；没有门的（牌坊、街灯）为空。 */
+        public Optional<BlockPos> door() {
+            return anchors.getOrDefault(DOOR, List.of()).stream().findFirst();
+        }
+
+        /** 门面宽、进深。 */
+        TownLayout.Variant variant() {
+            boolean sideways = front.getAxis() == Direction.Axis.X;
+            return new TownLayout.Variant(template.toString(), sideways ? size.getZ() : size.getX(),
+                    sideways ? size.getX() : size.getZ(), weight);
+        }
+    }
+
+    TownLayout.Kind kind() {
+        return new TownLayout.Kind(id, place, min, max, weight, models.stream().map(Model::variant).toList());
+    }
+
+    Optional<Model> model(String template) {
+        return models.stream().filter(model -> model.template().toString().equals(template)).findFirst();
+    }
+}

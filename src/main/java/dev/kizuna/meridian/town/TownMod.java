@@ -1,0 +1,65 @@
+package dev.kizuna.meridian.town;
+
+import dev.kizuna.meridian.roads.api.RoadTowns;
+import dev.kizuna.meridian.town.layout.TownTerrace;
+import dev.kizuna.meridian.town.world.TownGround;
+import dev.kizuna.meridian.town.world.TownLamp;
+import dev.kizuna.meridian.town.world.TownMark;
+import dev.kizuna.meridian.town.world.TownSites;
+import dev.kizuna.meridian.town.world.TownStructure;
+import dev.kizuna.meridian.town.world.TownSweep;
+import dev.kizuna.meridian.wildhouses.api.WildWorldgen;
+import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.minecraft.core.Registry;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.levelgen.structure.StructureType;
+import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceType;
+
+/** 江湖城镇：结构登记，接进野外房屋（镇址台账、避让、清树、模板预读）和铺路（官道接城门、榜文报镇讯）。 */
+public final class TownMod implements ModInitializer {
+    public static final String MOD_ID = "meridian_town";
+    public static final StructureType<TownStructure> TOWN =
+            Registry.register(BuiltInRegistries.STRUCTURE_TYPE, id("town"), () -> TownStructure.CODEC);
+    public static final StructurePieceType MARK = Registry.register(BuiltInRegistries.STRUCTURE_PIECE, id("town_mark"),
+            (StructurePieceType.ContextlessType) TownMark::new);
+    public static final StructurePieceType GROUND = Registry.register(BuiltInRegistries.STRUCTURE_PIECE, id("town_ground"),
+            (StructurePieceType.ContextlessType) TownGround::new);
+    public static final StructurePieceType LAMP = Registry.register(BuiltInRegistries.STRUCTURE_PIECE, id("town_lamp"),
+            (StructurePieceType.StructureTemplateType) TownLamp::new);
+    /** 柴家村、驿站离镇的候选点至少这么多区块：镇半边 6 区块，加外圈和村子自己的半径。 */
+    private static final int KEEP_CLEAR = 12;
+    /** 隔多少刻看一眼镇址挑定没有。 */
+    private static final int SAVE_INTERVAL = 100;
+    /** 路标、榜文上的镇名。TODO 待 Gemini 起名。 */
+    private static final String NAME = "镇子";
+
+    public static Identifier id(String path) {
+        return Identifier.fromNamespaceAndPath(MOD_ID, path);
+    }
+
+    @Override
+    public void onInitialize() {
+        WildWorldgen.registerSites(TownStructure.KIND, new TownSites());
+        WildWorldgen.keepClear(TownStructure.SET, KEEP_CLEAR);
+        // 镇里和镇外接坡那一圈的树整棵清：整地削掉了树干的，树冠不留在半空。
+        WildWorldgen.clearTrees(TownStructure.KIND, TownTerrace.RING);
+        WildWorldgen.preloadTemplates(MOD_ID);
+        RoadTowns.register(TownStructure.SET, TownStructure.KIND, NAME);
+        ServerLevelEvents.LOAD.register((server, level) -> TownSites.load(level));
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            if (server.getTickCount() % SAVE_INTERVAL == 0) {
+                TownSites.save(server.overworld());
+            }
+            TownSweep.tick(server.overworld());
+        });
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> TownSites.save(server.overworld()));
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
+            TownSites.forget();
+            TownSweep.forget();
+        });
+    }
+}

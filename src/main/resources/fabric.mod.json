@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "meridian_town",
+  "version": "${version}",
+  "name": "经脉 - 江湖城镇",
+  "contact": {
+    "homepage": "https://github.com/Kizunad/Kizuna-Meridian-Town-Addon",
+    "sources": "https://github.com/Kizunad/Kizuna-Meridian-Town-Addon",
+    "issues": "https://github.com/Kizunad/Kizuna-Meridian-Town-Addon/issues"
+  },
+  "description": "One market town per world, with an inn, shops and homes set along a crossroads and fitted to the terrain.\n每个世界一座江湖小镇：十字大街两旁是客栈、铺子和民居，顺着地势分台而建。",
+  "authors": [
+    "Kizunad"
+  ],
+  "icon": "assets/meridian_town/icon.png",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "environment": "*",
+  "depends": {
+    "java": ">=25",
+    "minecraft": "26.2",
+    "fabricloader": ">=0.20.1",
+    "fabric-api": "*",
+    "meridian_wild_houses": "*",
+    "meridian_roads": "*",
+    "meridian_story": "*"
+  },
+  "entrypoints": {
+    "main": [
+      "dev.kizuna.meridian.town.TownMod"
+    ]
+  }
+}

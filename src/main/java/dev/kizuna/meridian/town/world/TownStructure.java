@@ -72,7 +72,8 @@ public final class TownStructure extends Structure implements SettlementSource {
     protected Optional<GenerationStub> findGenerationPoint(GenerationContext context) {
         ChunkPos here = context.chunkPos();
         ChunkGenerator generator = context.chunkGenerator();
-        Optional<TownSites.Choice> choice = TownSites.choose(context.seed(), generator, context.heightAccessor(), context.randomState());
+        Optional<TownSites.Choice> choice = TownSites.choose(context.seed(), generator, context.heightAccessor(), context.randomState(),
+                context.registryAccess());
         if (choice.isEmpty() || !choice.get().chunk().equals(here)) {
             return Optional.empty();
         }
@@ -249,18 +250,24 @@ public final class TownStructure extends Structure implements SettlementSource {
         return Optional.of(new WildSettlement(WildSettlement.idOf(KIND, center), KIND, center, bounds, houses, gates));
     }
 
-    /** 一间屋的登记：正门、朝向、功能点换成世界坐标。街灯这类没有功能点的不登记。 */
-    private Optional<WildHouse> house(StructurePiece piece, String name) {
+    /** 屋子块的名字（类别、第几座、模板）对应建筑表里哪个样子。 */
+    public Optional<TownBuilding.Model> modelOf(String name) {
         int split = name.indexOf(SPLIT);
         if (split < 0) {
             return Optional.empty();
         }
         String id = name.substring(0, split);
         int copy = id.indexOf('#');
-        Optional<TownBuilding.Model> found = model(copy < 0 ? id : id.substring(0, copy), name.substring(split + 1));
+        return model(copy < 0 ? id : id.substring(0, copy), name.substring(split + 1));
+    }
+
+    /** 一间屋的登记：正门、朝向、功能点换成世界坐标。街灯这类没有功能点的不登记。 */
+    private Optional<WildHouse> house(StructurePiece piece, String name) {
+        Optional<TownBuilding.Model> found = modelOf(name);
         if (found.isEmpty() || found.get().anchors().isEmpty()) {
             return Optional.empty();
         }
+        String id = name.substring(0, name.indexOf(SPLIT));
         TownBuilding.Model model = found.get();
         Direction facing = WildWorldgen.rotationOf(piece).rotate(model.front());
         List<WildHouse.Anchor> anchors = new ArrayList<>();
@@ -276,6 +283,17 @@ public final class TownStructure extends Structure implements SettlementSource {
     public void afterPlace(WorldGenLevel level, StructureManager structureManager, ChunkGenerator generator, RandomSource random,
                            BoundingBox chunkBB, ChunkPos chunkPos, PiecesContainer pieces) {
         WildWorldgen.recordPlaced(level, this, pieces.pieces());
+        for (StructurePiece piece : pieces.pieces()) {
+            if (!piece.getBoundingBox().intersects(chunkBB)) {
+                continue;
+            }
+            for (TownBuilding.Sign sign : WildWorldgen.houseOf(piece).flatMap(this::modelOf).map(TownBuilding.Model::signs).orElse(List.of())) {
+                BlockPos at = WildWorldgen.toWorld(piece, sign.at());
+                if (chunkBB.isInside(at)) {
+                    TownSigns.write(level, at, sign.lines());
+                }
+            }
+        }
     }
 
     @Override

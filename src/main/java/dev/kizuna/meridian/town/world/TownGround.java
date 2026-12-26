@@ -152,6 +152,7 @@ public final class TownGround extends StructurePiece {
                 if (ground.outside(rx, rz) == 0) {
                     boolean bare = barren(level, pos.set(x, ground.at(rx, rz), z));
                     shape(level, pos, x, z, ground.at(rx, rz), true, surface(rx, rz, x, z, bare), chunkBB);
+                    retain(level, pos, x, z, rx, rz, bare);
                     if (road(rx, rz)) {
                         roadStep(level, new BlockPos(x, ground.at(rx, rz) + 1, z), rx, rz, chunkBB);
                     }
@@ -175,6 +176,23 @@ public final class TownGround extends StructurePiece {
             }
         }
         steps(level, chunkBB);
+    }
+
+    /** 台与台之间露出来的土坎砌成石挡墙，顶上压一道石沿；街巷、门前路和屋占的地留着自己的地面，只砌下面。 */
+    private void retain(WorldGenLevel level, BlockPos.MutableBlockPos pos, int x, int z, int rx, int rz, boolean dry) {
+        int top = ground.at(rx, rz);
+        int foot = ground.foot(rx, rz);
+        if (foot == Integer.MAX_VALUE) {
+            return;
+        }
+        boolean facesX = top - Math.min(ground.at(rx - 1, rz), ground.at(rx + 1, rz)) > 1;
+        for (int y = foot + 1; y < top; y++) {
+            level.setBlock(pos.set(x, y, z), TownPaving.wall(x, y, z, facesX ? z : x, y <= foot + (top - foot) / 2, dry), 2);
+        }
+        if (!road(rx, rz) && !walked(rx, rz) && !gutter(rx, rz) && ground.lots().stream().noneMatch(lot -> lot.contains(rx, rz))
+                && fronts.stream().noneMatch(front -> front.contains(rx, rz))) {
+            level.setBlock(pos.set(x, top, z), TownPaving.coping(x, z), 2);
+        }
     }
 
     /** 横巷，或正门到街巷之间那几格。 */

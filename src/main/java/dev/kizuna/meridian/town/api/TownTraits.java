@@ -34,12 +34,14 @@ public record TownTraits(int layout, Optional<String> name, Type type, Style sty
             Power.CODEC.fieldOf("power").forGetter(TownTraits::power)
     ).apply(instance, TownTraits::new));
 
-    /** 第一版的镇一律这样：寻常的商埠小镇，镖局主导。TODO 镇名待 Gemini。 */
-    public static final TownTraits FIRST = new TownTraits(1, Optional.empty(), Type.SMALL_TOWN, Style.TRADE, Age.SETTLED, 3, 3, Power.ESCORT);
+    /** 第一版的镇一律这样：寻常的商埠小镇，镖局主导。 */
+    public static final TownTraits FIRST = new TownTraits(1, Optional.of("青石镇"), Type.SMALL_TOWN, Style.TRADE, Age.SETTLED, 3, 3, Power.ESCORT);
 
     /** 这座聚落的脾性；不是江湖城镇的为空。主线程上调。 */
     public static Optional<TownTraits> of(ServerLevel level, WildSettlement settlement) {
-        return TownSites.traits(level, settlement);
+        // 起名之前落下的镇存着空名，照第一版的镇名补上。
+        return TownSites.traits(level, settlement).map(traits -> traits.name().isPresent() ? traits
+                : new TownTraits(traits.layout(), FIRST.name(), traits.type(), traits.style(), traits.age(), traits.wealth(), traits.order(), traits.power()));
     }
 
     /** 类型：小镇、中型、大型、都城、边防城。 */

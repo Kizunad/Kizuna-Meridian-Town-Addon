@@ -65,6 +65,26 @@ final class TownPaving {
         return state(roll < (patch < 40 ? 70 : 16) ? Blocks.PACKED_MUD : Blocks.COARSE_DIRT);
     }
 
+    /** 挡墙隔几格砌一根石柱。 */
+    private static final int PIER = 7;
+
+    /** 台坎的挡墙，along 是顺着墙走到第几格：毛石为主，下半截长青苔，隔一段一根磨过的石柱。 */
+    static BlockState wall(int x, int y, int z, int along, boolean foot, boolean dry) {
+        if (Math.floorMod(along, PIER) == 0) {
+            return state(Blocks.POLISHED_ANDESITE);
+        }
+        int roll = roll(x * 31 + y, z * 17 - y, 83);
+        if (!dry && roll < (foot ? 45 : 12) && patch(x, z, 89) < 60) {
+            return state(Blocks.MOSSY_COBBLESTONE);
+        }
+        return state(roll < 82 ? Blocks.COBBLESTONE : Blocks.STONE_BRICKS);
+    }
+
+    /** 挡墙顶上压的一道石沿。 */
+    static BlockState coping(int x, int z) {
+        return state(roll(x, z, 97) < 88 ? Blocks.STONE_BRICKS : Blocks.CRACKED_STONE_BRICKS);
+    }
+
     /** 镇外往原地面过渡的几格宽。 */
     static final int FRINGE = 6;
 

@@ -3,6 +3,7 @@
 
 用法：import-buildings.py <buildings.json>
 清单一行一座：{"building": 建筑类, "name": 模板名, "nbt": 路径, "anchors": 路径, "weight": 1}，相对路径从清单所在目录算。
+牌子上的字写在旁边的 signs.json：模板名 → 「x,y,z」→ 从上往下几行，每一处都得是模板里的告示牌。
 建筑类的 place、min、max、weight 写在清单的 "kinds" 里。整份 worldgen/structure/town.json 由本脚本重写。
 """
 import gzip, io, json, pathlib, shutil, struct, sys
@@ -50,6 +51,7 @@ def main():
     listing = json.loads(manifest.read_text())
     problems, models = [], {kind["id"]: [] for kind in listing["kinds"]}
     out = ROOT / "structure/town"
+    words = json.loads((pathlib.Path(__file__).resolve().parent / "signs.json").read_text())
     out.mkdir(parents=True, exist_ok=True)
     kept = set()
     for row in listing["models"]:
@@ -67,10 +69,14 @@ def main():
             for spot in spots:
                 if not all(0 <= c < s for c, s in zip(spot, nbt["size"])):
                     problems.append(f"{name}：{key} {spot} 在模板外")
+        signs = [{"at": [int(c) for c in spot.split(",")], "lines": lines} for spot, lines in words.get(name, {}).items()]
+        written = {tuple(sign["at"]) for sign in signs}
+        if written != {pos for pos, block in blocks.items() if block.endswith("_sign")}:
+            problems.append(f"{name}：signs.json 和模板里的告示牌对不上")
         shutil.copyfile(source, out / f"{name}.nbt")
         kept.add(f"{name}.nbt")
         models[row["building"]].append({"template": f"meridian_town:town/{name}", "size": list(nbt["size"]), "front": side["front"],
-                                        "weight": row.get("weight", 1), "anchors": side["anchors"]})
+                                        "weight": row.get("weight", 1), "anchors": side["anchors"], **({"signs": signs} if signs else {})})
     for old in out.glob("*.nbt"):
         if old.name not in kept:
             problems.append(f"{old.name} 不在清单里，要去掉就自己删")

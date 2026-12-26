@@ -28,5 +28,8 @@
     "main": [
       "dev.kizuna.meridian.town.TownMod"
     ]
-  }
+  },
+  "mixins": [
+    "meridian_town.mixins.json"
+  ]
 }

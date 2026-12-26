@@ -63,10 +63,33 @@ public final class TownClientTest implements FabricClientGameTest {
     private final StringBuilder report = new StringBuilder("种子 " + SEED + "\n");
     private final Path frames = Path.of(System.getProperty("meridian.town.frames", "frames"));
 
+    /** 旧档目录（{@code -Ptown.save=}）：给了就把这份存档拷进来打开，不建新世界。 */
+    private static final String SAVE = System.getProperty("meridian.town.save", "");
+
+    private TestSingleplayerContext open(ClientGameTestContext context) {
+        TestSingleplayerContext fresh = context.worldBuilder().setUseConsistentSettings(!SAVE.isEmpty())
+                .adjustSettings(settings -> settings.setSeed(Long.toString(SEED))).create();
+        if (SAVE.isEmpty()) {
+            return fresh;
+        }
+        // 先建个空世界借它的存档位，再整个换成旧档。
+        var slot = fresh.getWorldSave();
+        fresh.close();
+        Path to = slot.getSaveDirectory();
+        Path from = Path.of(SAVE);
+        try {
+            org.apache.commons.io.FileUtils.cleanDirectory(to.toFile());
+            org.apache.commons.io.FileUtils.copyDirectory(from.toFile(), to.toFile(), file -> !file.getName().equals("session.lock"));
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
+        }
+        report.append("旧档 ").append(from).append('\n');
+        return slot.open();
+    }
+
     @Override
     public void runTest(ClientGameTestContext context) {
-        try (var world = context.worldBuilder().setUseConsistentSettings(false)
-                .adjustSettings(settings -> settings.setSeed(Long.toString(SEED))).create()) {
+        try (var world = open(context)) {
             world.getConnection().waitForChunksRender();
             var host = world.getServer();
             for (String command : List.of("gamerule spawn_mobs false", "gamerule spawn_monsters false", "gamerule advance_time false",
@@ -102,7 +125,15 @@ public final class TownClientTest implements FabricClientGameTest {
             write();
             host.runCommand("time set 4000");
             context.waitTicks(20);
-            npc(context, world, inn);
+            if (wanted("npc")) {
+                npc(context, world, inn);
+            }
+            if (wanted("board")) {
+                board(context, world, town);
+            }
+            if (wanted("wild")) {
+                wild(context, world, town);
+            }
             report.insert(0, "success=true\n");
             write();
         }
@@ -123,7 +154,8 @@ public final class TownClientTest implements FabricClientGameTest {
         CompletableFuture<Optional<TownSites.Choice>> chosen = host.computeOnServer(server -> {
             ServerLevel level = server.overworld();
             var source = level.getChunkSource();
-            return CompletableFuture.supplyAsync(() -> TownSites.choose(level.getSeed(), source.getGenerator(), level, source.randomState()));
+            return CompletableFuture.supplyAsync(() -> TownSites.choose(level.getSeed(), source.getGenerator(), level, source.randomState(),
+                    level.registryAccess()));
         });
         for (int i = 0; i < PLACE_TIMEOUT && !chosen.isDone(); i += 20) {
             context.waitTicks(20);
@@ -237,6 +269,7 @@ public final class TownClientTest implements FabricClientGameTest {
             });
             context.waitTick();
         }
+        cut(out);
         report.append(name).append(' ').append(shots.size()).append(" 帧\n");
         write();
     }
@@ -261,7 +294,7 @@ public final class TownClientTest implements FabricClientGameTest {
 
     private void aerial(ClientGameTestContext context, TestSingleplayerContext world, WildSettlement town) {
         int y = town.center().getY();
-        film(context, world, "aerial", orbit(town.center().getX(), town.center().getZ(), y + 62, y, 105, 400));
+        film(context, world, "aerial", orbit(town.center().getX(), town.center().getZ(), y + 62, y, 105, 240));
     }
 
     private void night(ClientGameTestContext context, TestSingleplayerContext world, WildHouse inn) {
@@ -518,6 +551,124 @@ public final class TownClientTest implements FabricClientGameTest {
         BlockState state = level.getBlockState(at);
         if (state.getBlock() instanceof DoorBlock door && !door.isOpen(state)) {
             door.setOpen(null, level, state, at.immutable(), true);
+        }
+    }
+
+    /** 真人那样用：生存模式走到告示板前，对着它按右键，翻书的界面得打开。连走近到翻开录一段。 */
+    private void board(ClientGameTestContext context, TestSingleplayerContext world, WildSettlement town) {
+        WildHouse house = town.houses().stream().filter(one -> !one.anchors("board").isEmpty()).findFirst().orElseThrow();
+        BlockPos at = house.anchors("board").getFirst();
+        world.getServer().runCommand("gamemode survival @a");
+        context.waitTicks(40);
+        // 新玩家头一回进生存会弹开局的界面，先关掉。
+        context.runOnClient(client -> client.gui.setScreen(null));
+        Path out = folder("board");
+        int frame = 0;
+        double[] stand = {at.getX() + 0.5 + house.facing().getStepX() * 5.0, at.getZ() + 0.5 + house.facing().getStepZ() * 5.0};
+        double y = world.getServer().computeOnServer(server -> ground(server.overworld(), (int) Math.floor(stand[0]), (int) Math.floor(stand[1])));
+        world.getServer().runCommand(String.format(Locale.ROOT, "tp @a %.2f %.2f %.2f facing %.2f %.2f %.2f", stand[0], y, stand[1],
+                at.getX() + 0.5, at.getY() + 1.0, at.getZ() + 0.5));
+        context.waitTicks(20);
+        render(world);
+        context.getInput().holdKey(options -> options.keyUp);
+        for (int i = 0; i < 40; i++) {
+            boolean near = context.computeOnClient(client -> client.player.distanceToSqr(at.getX() + 0.5, client.player.getY(), at.getZ() + 0.5) < 6);
+            if (near) {
+                context.getInput().releaseKey(options -> options.keyUp);
+            }
+            frame = snap(context, out, frame);
+        }
+        context.getInput().releaseKey(options -> options.keyUp);
+        context.getInput().lookAt(at.above());
+        for (int i = 0; i < 20; i++) {
+            frame = snap(context, out, frame);
+        }
+        String aimed = context.computeOnClient(client -> client.hitResult instanceof net.minecraft.world.phys.BlockHitResult hit
+                ? client.level.getBlockState(hit.getBlockPos()) + " " + hit.getBlockPos().toShortString() : String.valueOf(client.hitResult));
+        context.getInput().pressKey(options -> options.keyUse);
+        boolean opened = false;
+        for (int i = 0; i < 80; i++) {
+            frame = snap(context, out, frame);
+            opened |= context.computeOnClient(client -> client.gui.screen() instanceof net.minecraft.client.gui.screens.inventory.BookViewScreen);
+        }
+        String text = context.computeOnClient(client -> client.gui.screen() == null ? "没有界面"
+                : client.gui.screen().getClass().getSimpleName() + "：" + client.gui.screen().getNarrationMessage().getString().replace('\n', ' '));
+        cut(out);
+        report.append("告示板右键：准星 ").append(aimed).append("；").append(opened ? "打开了 " : "没打开 ").append(text).append("；").append(frame).append(" 帧\n");
+        write();
+        context.runOnClient(client -> client.gui.setScreen(null));
+        world.getServer().runCommand("gamemode spectator @a");
+        context.waitTicks(5);
+        if (!opened) {
+            throw new AssertionError("右键告示板没翻开榜文：" + report);
+        }
+    }
+
+    /** 一段拍完交给外头的脚本压成片子（{@code -Dmeridian.town.cut=脚本}），后台跑，不等它；没给就只留帧。 */
+    private static void cut(Path out) {
+        String script = System.getProperty("meridian.town.cut", "");
+        if (script.isEmpty()) {
+            return;
+        }
+        try {
+            new ProcessBuilder("setsid", script, out.toAbsolutePath().toString()).redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
+        }
+    }
+
+    private static int snap(ClientGameTestContext context, Path out, int frame) {
+        Path file = out.resolve(String.format(Locale.ROOT, "frame-%05d.png", frame));
+        context.runOnClient(client -> ClientFrames.capture(client, file, WIDTH, HEIGHT));
+        context.waitTick();
+        return frame + 1;
+    }
+
+    /** 刷怪实测守多少刻。 */
+    private static final int WILD_TICKS = 3600;
+
+    /**
+     * 夜里开着自然刷怪守在镇心三分钟，数新冒出来的敌对怪头一眼在镇里还是镇外：镇里不该有原版的，镇外得有（不然这一测不算数）。
+     */
+    private void wild(ClientGameTestContext context, TestSingleplayerContext world, WildSettlement town) {
+        var host = world.getServer();
+        for (String command : List.of("difficulty hard", "time set 18000", "gamemode creative @a", "gamerule spawn_mobs true", "gamerule spawn_monsters true")) {
+            host.runCommand(command);
+        }
+        BlockPos center = town.center();
+        host.runCommand("tp @a " + center.getX() + " " + (center.getY() + 1) + " " + center.getZ());
+        context.waitTicks(20);
+        java.util.Set<java.util.UUID> seen = new java.util.HashSet<>();
+        java.util.Map<String, Integer> in = new java.util.TreeMap<>();
+        java.util.Map<String, Integer> out = new java.util.TreeMap<>();
+        List<String> spots = new ArrayList<>();
+        for (int tick = 0; tick < WILD_TICKS; tick++) {
+            boolean first = tick == 0;
+            host.runOnServer(server -> {
+                for (var entity : server.overworld().getAllEntities()) {
+                    if (!(entity instanceof net.minecraft.world.entity.monster.Enemy) || !seen.add(entity.getUUID()) || first) {
+                        continue;
+                    }
+                    String kind = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString();
+                    boolean inside = Math.abs(entity.getX() - center.getX()) <= TownLayout.SIDE / 2.0
+                            && Math.abs(entity.getZ() - center.getZ()) <= TownLayout.SIDE / 2.0;
+                    (inside ? in : out).merge(kind, 1, Integer::sum);
+                    if (inside) {
+                        spots.add(kind + "@" + entity.blockPosition().toShortString());
+                    }
+                }
+            });
+            context.waitTick();
+        }
+        report.append("夜里守 ").append(WILD_TICKS).append(" 刻，新冒出来的敌对怪：镇里 ").append(in).append(' ')
+                .append(spots.subList(0, Math.min(12, spots.size()))).append("；镇外 ").append(out).append('\n');
+        write();
+        host.runCommand("gamerule spawn_monsters false");
+        host.runCommand("gamemode spectator @a");
+        // 幻翼不查结构的刷怪表，只看玩家多久没睡。
+        if (out.isEmpty() || in.keySet().stream().anyMatch(kind -> kind.startsWith("minecraft:") && !kind.equals("minecraft:phantom"))) {
+            throw new AssertionError("镇里刷了怪，或者镇外没刷（测不出来）：" + report);
         }
     }
 

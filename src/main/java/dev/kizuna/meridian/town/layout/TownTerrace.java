@@ -151,6 +151,12 @@ public final class TownTerrace {
             return field()[Math.clamp(z, 0, side - 1) * side + Math.clamp(x, 0, side - 1)];
         }
 
+        /** 镇里 (x, z) 这一格露在外头的坎脚：四邻里比它低不止一格的，最低那格的高；没有坎为 {@link Integer#MAX_VALUE}。 */
+        public int foot(int x, int z) {
+            int low = Math.min(Math.min(at(x - 1, z), at(x + 1, z)), Math.min(at(x, z - 1), at(x, z + 1)));
+            return at(x, z) - low > 1 ? low : Integer.MAX_VALUE;
+        }
+
         /** 一块地（相对坐标）垫到多高：它中心所在那一区的高。 */
         public int lotLevel(TownLayout.Box lot) {
             return at(lot.cx(), lot.cz());

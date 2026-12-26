@@ -36,14 +36,16 @@ public record TownBuilding(String id, TownLayout.Place place, int min, int max, 
      * @param size    模板尺寸（布局在工作线程上只看它，不为排布局去读模板）
      * @param front   正门在模板里朝哪边
      * @param anchors 功能点名字 → 模板坐标
+     * @param signs   牌子上的字：模板坐标 → 从上往下几行
      */
-    public record Model(Identifier template, Vec3i size, Direction front, int weight, Map<String, List<BlockPos>> anchors) {
+    public record Model(Identifier template, Vec3i size, Direction front, int weight, Map<String, List<BlockPos>> anchors, List<Sign> signs) {
         public static final Codec<Model> CODEC = RecordCodecBuilder.create(instance -> instance.group(
                 Identifier.CODEC.fieldOf("template").forGetter(Model::template),
                 Vec3i.CODEC.fieldOf("size").forGetter(Model::size),
                 Direction.CODEC.optionalFieldOf("front", Direction.NORTH).forGetter(Model::front),
                 Codec.INT.optionalFieldOf("weight", 1).forGetter(Model::weight),
-                Codec.unboundedMap(Codec.STRING, BlockPos.CODEC.listOf()).optionalFieldOf("anchors", Map.of()).forGetter(Model::anchors)
+                Codec.unboundedMap(Codec.STRING, BlockPos.CODEC.listOf()).optionalFieldOf("anchors", Map.of()).forGetter(Model::anchors),
+                Sign.CODEC.listOf().optionalFieldOf("signs", List.of()).forGetter(Model::signs)
         ).apply(instance, Model::new));
 
         /** 正门那一格；没有门的（牌坊、街灯）为空。 */
@@ -57,6 +59,14 @@ public record TownBuilding(String id, TownLayout.Place place, int min, int max, 
             return new TownLayout.Variant(template.toString(), sideways ? size.getZ() : size.getX(),
                     sideways ? size.getX() : size.getZ(), weight);
         }
+    }
+
+    /** 一块牌子：哪一格、写什么。 */
+    public record Sign(BlockPos at, List<String> lines) {
+        static final Codec<Sign> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+                BlockPos.CODEC.fieldOf("at").forGetter(Sign::at),
+                Codec.STRING.listOf(1, 4).fieldOf("lines").forGetter(Sign::lines)
+        ).apply(instance, Sign::new));
     }
 
     TownLayout.Kind kind() {

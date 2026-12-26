@@ -1,6 +1,7 @@
 package dev.kizuna.meridian.town;
 
 import dev.kizuna.meridian.roads.api.RoadTowns;
+import dev.kizuna.meridian.story.api.JianghuSites;
 import dev.kizuna.meridian.town.layout.TownTerrace;
 import dev.kizuna.meridian.town.world.TownGround;
 import dev.kizuna.meridian.town.world.TownLamp;
@@ -34,8 +35,8 @@ public final class TownMod implements ModInitializer {
     private static final int KEEP_CLEAR = 12;
     /** 隔多少刻看一眼镇址挑定没有。 */
     private static final int SAVE_INTERVAL = 100;
-    /** 路标、榜文上的镇名。TODO 待 Gemini 起名。 */
-    private static final String NAME = "镇子";
+    /** 路标、榜文上的镇名。 */
+    private static final String NAME = "青石镇";
 
     public static Identifier id(String path) {
         return Identifier.fromNamespaceAndPath(MOD_ID, path);
@@ -48,6 +49,7 @@ public final class TownMod implements ModInitializer {
         // 镇里和镇外接坡那一圈的树整棵清：整地削掉了树干的，树冠不留在半空。
         WildWorldgen.clearTrees(TownStructure.KIND, TownTerrace.RING);
         WildWorldgen.preloadTemplates(MOD_ID);
+        JianghuSites.keepClear(TownSites::claim);
         RoadTowns.register(TownStructure.SET, TownStructure.KIND, NAME);
         ServerLevelEvents.LOAD.register((server, level) -> TownSites.load(level));
         ServerTickEvents.END_SERVER_TICK.register(server -> {

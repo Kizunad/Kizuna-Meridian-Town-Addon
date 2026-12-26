@@ -9,12 +9,14 @@ import dev.kizuna.meridian.town.world.TownGround;
 import dev.kizuna.meridian.town.world.TownLamp;
 import dev.kizuna.meridian.town.world.TownSites;
 import dev.kizuna.meridian.town.world.TownStructure;
+import dev.kizuna.meridian.town.world.EdgeWatch;
 import dev.kizuna.meridian.town.world.TownSweep;
 import dev.kizuna.meridian.wildhouses.api.WildHouse;
 import dev.kizuna.meridian.wildhouses.api.WildSettlement;
 import dev.kizuna.meridian.wildhouses.api.WildSettlements;
 import dev.kizuna.meridian.wildhouses.api.WildWorldgen;
 import dev.kizuna.meridian.wildhouses.world.SettlementGroundwork;
+import dev.kizuna.meridian.wildhouses.world.SettlementRegistry;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -32,6 +34,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
@@ -48,10 +51,13 @@ import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.PatrolSpawner;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.levelgen.structure.BuiltinStructureSets;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
 import net.minecraft.world.level.levelgen.structure.StructureStart;
 import net.minecraft.world.level.levelgen.structure.pieces.PiecesContainer;
+import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -113,6 +119,47 @@ public final class TownGameTest {
         test.succeed();
     }
 
+    /** 村庄的候选起点跟前算挨着，四周没有候选点的地方不算。 */
+    @GameTest
+    public void sitesNextToVillagesAreCrowded(GameTestHelper test) {
+        ServerLevel level = test.getLevel();
+        var source = level.getChunkSource();
+        var villages = (RandomSpreadStructurePlacement) level.registryAccess().lookupOrThrow(Registries.STRUCTURE_SET)
+                .getValueOrThrow(BuiltinStructureSets.VILLAGES).placement();
+        ChunkPos village = villages.getPotentialStructureChunk(SEED, 500, 500);
+        test.assertTrue(TownSites.crowded(SEED, source.getGenerator(), level, source.randomState(), level.registryAccess(),
+                new ChunkPos(village.x() + 6, village.z())), "村庄起点 " + village + " 六个区块外，说不挨着");
+        boolean clear = false;
+        for (int i = 0; i < 40 && !clear; i++) {
+            clear = !TownSites.crowded(SEED, source.getGenerator(), level, source.randomState(), level.registryAccess(),
+                    new ChunkPos(village.x() + i * 7, village.z() + i * 3));
+        }
+        test.assertTrue(clear, "走出两百多个区块，处处都说挨着");
+        test.succeed();
+    }
+
+    /** 掠夺者巡逻队在镇外刷得出来，在镇里刷不出来。 */
+    @GameTest
+    public void patrolsStayOutOfTown(GameTestHelper test) throws ReflectiveOperationException {
+        ServerLevel level = test.getLevel();
+        var source = level.getChunkSource();
+        TownSites.Choice town = TownSites.choose(level.getSeed(), source.getGenerator(), level, source.randomState(), level.registryAccess())
+                .orElseThrow(() -> new AssertionError("测试世界没有镇址"));
+        TownSites.save(level);
+        var spawn = PatrolSpawner.class.getDeclaredMethod("spawnPatrolMember", ServerLevel.class, BlockPos.class, RandomSource.class, boolean.class);
+        spawn.setAccessible(true);
+        TownLayout.Box area = TownSites.area(town.chunk());
+        for (boolean inside : new boolean[] {false, true}) {
+            BlockPos column = new BlockPos(inside ? area.x0() + 2 : area.x0() - 40, 0, area.z0() + 2);
+            level.getChunkAt(column);
+            BlockPos at = level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, column);
+            boolean came = (boolean) spawn.invoke(new PatrolSpawner(), level, at, RandomSource.create(1), false);
+            level.getEntities(EntityTypes.PILLAGER, new net.minecraft.world.phys.AABB(at).inflate(4), any -> true).forEach(one -> one.discard());
+            test.assertTrue(came != inside, inside ? "巡逻队刷进了镇里" : "测试没铺好：镇外 " + at + " 也刷不出巡逻队");
+        }
+        test.succeed();
+    }
+
     @GameTest(maxTicks = 6000)
     public void townOnASlopeStandsWholeAndWalkable(GameTestHelper test) {
         ServerLevel level = test.getLevel();
@@ -157,6 +204,7 @@ public final class TownGameTest {
         List<StructurePiece> houses = pieces.stream().filter(WildWorldgen::isHouse).toList();
         for (StructurePiece house : houses) {
             compare(level, house, problems);
+            signs(level, town, house, problems);
         }
         lamps(level, pieces, problems);
         monsters(level, town, start, problems);
@@ -170,6 +218,7 @@ public final class TownGameTest {
         BlockPos pool = level.getHeightmapPos(Heightmap.Types.WORLD_SURFACE, new BlockPos(area.x0() - 6, 0, area.cz() - 30)).below(2);
         level.setBlock(pool.above(), Blocks.AIR.defaultBlockState(), 2);
         level.setBlock(pool, Blocks.WATER.defaultBlockState(), 2);
+        BlockPos far = brook(level, area);
         List<Walk> walks = List.of(new Walk("客栈", "inn"), new Walk("镖局", "escort"));
         int[] sweep = new int[1];
         String id = town.describe(pieces).orElseThrow().id();
@@ -201,6 +250,24 @@ public final class TownGameTest {
                             .anyMatch(at -> level.getBlockState(at).is(Blocks.WATER))) {
                         problems.add("泉眼堵了，淌出去的水没退干");
                     }
+                    if (!level.getFluidState(brookEnd(level, area)).is(FluidTags.WATER)) {
+                        problems.add("测试没铺好：远处的泉水没淌到镇边");
+                    }
+                    EdgeWatch edges = new EdgeWatch();
+                    for (int edge = 0; edge < TownSweep.edges(); edge++) {
+                        if (!TownSweep.watch(level, WildSettlements.byId(level, id).orElseThrow(), edges, edge, 0)) {
+                            problems.add("镇边第 " + edge + " 段没看成");
+                        }
+                    }
+                    if (level.getBlockState(far).is(Blocks.WATER)) {
+                        problems.add("镇外 " + BROOK + " 格的泉眼没堵上");
+                    }
+                })
+                .thenIdle(400)
+                .thenExecute(() -> {
+                    if (level.getFluidState(brookEnd(level, area)).is(FluidTags.WATER)) {
+                        problems.add("远处的泉眼堵了，镇边的水没退干");
+                    }
                     WildSettlement settlement = WildSettlements.byId(level, id).orElseThrow();
                     if (settlement.gates().size() != 4) {
                         problems.add("城门 " + settlement.gates().size() + " 扇");
@@ -211,6 +278,7 @@ public final class TownGameTest {
                         dark(level, house, problems);
                     }
                     lawn(level, origin, ground, settlement, problems);
+                    walls(level, origin, ground, settlement, problems);
                     LOGGER.info("坡上的镇登记 {} 座：{}", settlement.houses().size(), settlement.houses().stream().map(WildHouse::id).toList());
                     load(level, area, false);
                     problems.forEach(problem -> LOGGER.warn("坡上的镇：{}", problem));
@@ -219,6 +287,152 @@ public final class TownGameTest {
                     }
                 })
                 .thenSucceed();
+    }
+
+    /** 视距低的玩家身边凑不齐整座镇：只载入告示板四周两圈区块，板子照样立得起来；立过一回，被人拆了不再补。 */
+    @GameTest(maxTicks = 1200)
+    public void boardStandsBeforeWholeTownLoads(GameTestHelper test) {
+        ServerLevel level = test.getLevel();
+        ChunkPos here = new ChunkPos((FAR + 8_000) >> 4, FAR >> 4);
+        // 板子放在镇的西北一角，另一头远在载入的区块外面。
+        BlockPos board = new BlockPos(here.getMiddleBlockX(), level.getMaxY() - 20, here.getMiddleBlockZ());
+        BoundingBox bounds = new BoundingBox(board.getX() - 8, board.getY() - 4, board.getZ() - 8,
+                board.getX() - 9 + TownLayout.SIDE, board.getY() + 12, board.getZ() - 9 + TownLayout.SIDE);
+        BoundingBox spot = new BoundingBox(board).inflatedBy(1, 1, 1);
+        WildSettlement town = new WildSettlement("town_test/board/" + board.asLong(), TownStructure.KIND, bounds.getCenter(), bounds,
+                List.of(new WildHouse("board", spot, board, Direction.SOUTH, false, List.of(new WildHouse.Anchor("board", board)))));
+        around(level, here, true);
+        SettlementRegistry.of(level).record(town);
+        SettlementGroundwork.waitFor(level, town);
+        test.startSequence()
+                .thenWaitUntil(() -> test.assertTrue(TownSweep.boards(level, town), "告示板没立起来"))
+                .thenExecute(() -> {
+                    test.assertTrue(!SettlementGroundwork.done(level, town.id()), "测试前提不成立：整座镇都整完了");
+                    String block = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(level.getBlockState(board).getBlock()).toString();
+                    test.assertTrue(block.equals("meridian_story:town_board"), "该立告示板的地方是 " + block);
+                    level.setBlock(board.above(), Blocks.AIR.defaultBlockState(), 2 | 16);
+                    level.setBlock(board, Blocks.AIR.defaultBlockState(), 2 | 16);
+                    test.assertTrue(TownSweep.boards(level, town), "立过的又算没立");
+                    test.assertTrue(level.getBlockState(board).isAir(), "被拆掉的告示板又补回来了");
+                    around(level, here, false);
+                })
+                .thenSucceed();
+    }
+
+    /**
+     * 只载入镇西边一小截：淌到镇边的泉照样堵上，源头是一片湖的不动；满了三天、或者看够了回数，再引来的水都不碰。
+     */
+    @GameTest(maxTicks = 2400)
+    public void edgeIsWatchedPieceByPieceAndOnlyForAWhile(GameTestHelper test) {
+        ServerLevel level = test.getLevel();
+        ChunkPos here = new ChunkPos((FAR + 12_000) >> 4, FAR >> 4);
+        int y = level.getMaxY() - 24;
+        // 镇的西边沿着载入的这几个区块，别的三边都在外面。
+        int west = here.getMiddleBlockX();
+        int half = TownLayout.SIDE / 2;
+        BlockPos center = new BlockPos(west + 1 + half, y, here.getMiddleBlockZ());
+        BoundingBox bounds = new BoundingBox(center.getX() - half, y - 4, center.getZ() - half, center.getX() + half - 1, y + 12, center.getZ() + half - 1);
+        WildSettlement town = new WildSettlement("town_test/edge/" + center.asLong(), TownStructure.KIND, center, bounds, List.of());
+        around(level, here, true);
+        for (int x = here.x() - 2; x <= here.x() + 2; x++) {
+            for (int z = here.z() - 2; z <= here.z() + 2; z++) {
+                level.getChunk(x, z);
+            }
+        }
+        int springZ = center.getZ() + 6;
+        int lakeZ = center.getZ() - 26;
+        int row = TownSweep.edges() / 4;
+        int springEdge = 2 * row + (springZ - center.getZ() + half) / 16;
+        int lakeEdge = 2 * row + (lakeZ - center.getZ() + half) / 16;
+        BlockPos spring = trough(level, west, y, springZ, 1);
+        BlockPos lake = trough(level, west, y, lakeZ, LAKE_LENGTH);
+        BlockPos springEnd = new BlockPos(west, y + 1, springZ);
+        BlockPos lakeEnd = new BlockPos(west, y + 1, lakeZ);
+        long start = 1_000_000;
+        EdgeWatch edges = new EdgeWatch();
+        EdgeWatch spent = new EdgeWatch();
+        test.startSequence()
+                .thenWaitUntil(() -> test.assertTrue(level.getFluidState(springEnd).is(FluidTags.WATER)
+                        && level.getFluidState(lakeEnd).is(FluidTags.WATER), "水还没淌到镇边"))
+                .thenExecute(() -> {
+                    int seen = 0;
+                    for (int edge = 0; edge < TownSweep.edges(); edge++) {
+                        seen += TownSweep.watch(level, town, edges, edge, start) ? 1 : 0;
+                    }
+                    // 强制载入的区块外面还会带起两圈，看得到的比载入的五个区块多几段；不到一整边就行。
+                    test.assertTrue(seen > 0 && seen < row, "测试前提不成立：该只看得到西边一小截，看了 " + seen + " 段");
+                    test.assertFalse(level.getFluidState(spring).isSource(), "只载入了一截镇边，淌进来的泉没堵上");
+                    test.assertTrue(level.getFluidState(lake).isSource(), "把湖水填了");
+                })
+                .thenWaitUntil(() -> test.assertFalse(level.getFluidState(springEnd).is(FluidTags.WATER), "泉眼堵了，镇边的水没退干"))
+                // 玩家后来在同一处引水。
+                .thenExecute(() -> level.setBlock(spring, Blocks.WATER.defaultBlockState(), 3))
+                .thenWaitUntil(() -> test.assertTrue(level.getFluidState(springEnd).is(FluidTags.WATER), "引来的水还没淌到镇边"))
+                .thenExecute(() -> {
+                    test.assertFalse(TownSweep.watch(level, town, edges, springEdge, start + EdgeWatch.LASTS), "满三天了还在看");
+                    test.assertTrue(level.getFluidState(spring).isSource(), "满三天以后引来的水被堵了");
+                    // 湖那一段：回数看完就算，不必等满三天。
+                    for (int look = 0; look < EdgeWatch.LOOKS; look++) {
+                        test.assertTrue(TownSweep.watch(level, town, spent, lakeEdge, start + look), "第 " + (look + 1) + " 回没看成");
+                    }
+                    test.assertFalse(TownSweep.watch(level, town, spent, lakeEdge, start + EdgeWatch.LOOKS), "回数用完了还在看");
+                    test.assertTrue(level.getFluidState(lake).isSource(), "把湖水填了");
+                    around(level, here, false);
+                })
+                .thenSucceed();
+    }
+
+    /** 早先版本里已经扫完的镇，存档里没有镇边这本账：当作看完了，不回头去堵玩家引的水；没扫完的照常看。看过几回存得住。 */
+    @GameTest
+    public void townsSweptByOlderVersionsAreLeftAlone(GameTestHelper test) {
+        for (boolean swept : new boolean[] {true, false}) {
+            var old = new com.google.gson.JsonObject();
+            old.addProperty("swept", swept);
+            TownSites sites = TownSites.CODEC.parse(com.mojang.serialization.JsonOps.INSTANCE, old).getOrThrow();
+            for (int round = 0; round < 2; round++) {
+                for (int edge = 0; edge < TownSweep.edges(); edge++) {
+                    test.assertTrue(sites.edges().open(edge, 0) != swept, (swept ? "扫完的旧镇又要看第 " : "没扫完的旧镇不看第 ") + edge + " 段");
+                }
+                // 存一遍再读回来，还是一样。
+                var saved = TownSites.CODEC.encodeStart(com.mojang.serialization.JsonOps.INSTANCE, sites).getOrThrow();
+                sites = TownSites.CODEC.parse(com.mojang.serialization.JsonOps.INSTANCE, saved).getOrThrow();
+            }
+        }
+        test.succeed();
+    }
+
+    /** 湖：石槽尽头连着几格水源。 */
+    private static final int LAKE_LENGTH = 6;
+
+    /** 半空里一条石槽，从西边一路低下来，到镇边外一格为止，槽头放 sources 格水源；返回最靠镇的那格水源。 */
+    private static BlockPos trough(ServerLevel level, int west, int y, int z, int sources) {
+        int length = 12;
+        for (int d = -1; d <= length + sources; d++) {
+            // 每五格低一格；水源那几格是平的。
+            int floor = y + Math.clamp(d, 0, length) / 5;
+            for (int side = -1; side <= 1; side++) {
+                BlockPos at = new BlockPos(west - d, floor, z + side);
+                level.setBlock(at, Blocks.STONE.defaultBlockState(), 2);
+                boolean wall = side != 0 || d == -1 || d == length + sources;
+                for (int up = 1; up <= 2; up++) {
+                    level.setBlock(at.above(up), (wall ? Blocks.STONE : Blocks.AIR).defaultBlockState(), 2);
+                }
+            }
+        }
+        BlockPos head = new BlockPos(west - length, y + 1 + length / 5, z);
+        for (int i = 0; i < sources; i++) {
+            level.setBlock(head.west(i), Blocks.WATER.defaultBlockState(), 3);
+        }
+        return head;
+    }
+
+    /** 这个区块和四周两圈：清本区块和四周一圈的树，还要再外头一圈载入着。 */
+    private static void around(ServerLevel level, ChunkPos here, boolean on) {
+        for (int x = here.x() - 2; x <= here.x() + 2; x++) {
+            for (int z = here.z() - 2; z <= here.z() + 2; z++) {
+                level.setChunkForced(x, z, on);
+            }
+        }
     }
 
     /** 镇和外圈的区块全程载着：寻路、整地只看载入的区块。 */
@@ -352,6 +566,63 @@ public final class TownGameTest {
         test.succeed();
     }
 
+    /** 远处那眼泉离镇边几格：比扫尾堵泉眼的那一圈远。 */
+    private static final int BROOK = 38;
+    private static final int BROOK_Z = 62;
+
+    /** 镇西外架一条石槽，从远处一路低下来到镇边，槽头放一眼泉；返回泉眼。 */
+    private static BlockPos brook(ServerLevel level, TownLayout.Box area) {
+        int z = area.cz() + BROOK_Z;
+        int end = brookEnd(level, area).getY() - 1;
+        for (int d = 1; d <= BROOK + 1; d++) {
+            int floor = end + 1 + d / 5;
+            for (int side = -1; side <= 1; side++) {
+                BlockPos at = new BlockPos(area.x0() - d, floor, z + side);
+                level.setBlock(at, Blocks.STONE.defaultBlockState(), 2);
+                boolean wall = side != 0 || d == BROOK + 1;
+                for (int up = 1; up <= 2; up++) {
+                    level.setBlock(at.above(up), (wall ? Blocks.STONE : Blocks.AIR).defaultBlockState(), 2);
+                }
+            }
+        }
+        BlockPos spring = new BlockPos(area.x0() - BROOK, end + 2 + BROOK / 5, z);
+        level.setBlock(spring, Blocks.WATER.defaultBlockState(), 3);
+        return spring;
+    }
+
+    /** 石槽在镇边外一格的那头：最上面那格。 */
+    private static BlockPos brookEnd(ServerLevel level, TownLayout.Box area) {
+        int x = area.x0() - 1;
+        int z = area.cz() + BROOK_Z;
+        return new BlockPos(x, level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) - 1, z);
+    }
+
+    /** 台与台之间的坎，露在外头的那面都砌了石头，不留土坎。 */
+    private static void walls(ServerLevel level, BlockPos origin, TownTerrace.Ground ground, WildSettlement town, List<String> problems) {
+        int all = 0;
+        int bare = 0;
+        BlockPos first = null;
+        for (int x = 0; x < ground.side(); x++) {
+            for (int z = 0; z < ground.side(); z++) {
+                for (int y = ground.foot(x, z); y < ground.at(x, z) - 1; y++) {
+                    BlockPos at = new BlockPos(origin.getX() + x, y + 1, origin.getZ() + z);
+                    if (town.houses().stream().anyMatch(house -> house.bounds().isInside(at))) {
+                        continue;
+                    }
+                    all++;
+                    BlockState state = level.getBlockState(at);
+                    if (!state.isSolid() || state.is(BlockTags.DIRT) || state.is(Blocks.STONE)) {
+                        first = bare++ == 0 ? at : first;
+                    }
+                }
+            }
+        }
+        LOGGER.info("坡上的镇：挡墙 {} 格，没砌的 {}", all, bare);
+        if (all == 0 || bare > 0) {
+            problems.add("挡墙该砌 " + all + " 格，没砌 " + bare + " 格，头一格 " + first);
+        }
+    }
+
     /** 镇里除了屋自带的，地面不该有草皮（灯脚边垫高的也算）。 */
     private static void lawn(ServerLevel level, BlockPos origin, TownTerrace.Ground ground, WildSettlement town, List<String> problems) {
         int grass = 0;
@@ -410,6 +681,24 @@ public final class TownGameTest {
         }
         if (wrong > 0 || hollow > 0) {
             problems.add(name + " 和模板不同 " + wrong + " 格（" + first + "），屋基下悬空 " + hollow + " 格");
+        }
+    }
+
+    /** 店招、牌坊上写的是建筑表里的字，不是模板里的底字。 */
+    private static void signs(ServerLevel level, TownStructure town, StructurePiece house, List<String> problems) {
+        String name = WildWorldgen.houseOf(house).orElseThrow();
+        for (TownBuilding.Sign sign : town.modelOf(name).orElseThrow().signs()) {
+            BlockPos at = WildWorldgen.toWorld(house, sign.at());
+            if (!(level.getBlockEntity(at) instanceof net.minecraft.world.level.block.entity.SignBlockEntity board)) {
+                problems.add(name + " 的牌子 " + at.toShortString() + " 不在");
+                continue;
+            }
+            for (int i = 0; i < sign.lines().size(); i++) {
+                String have = board.getFrontText().getMessage(i, false).getString();
+                if (!have.equals(sign.lines().get(i))) {
+                    problems.add(name + " 的牌子第 " + (i + 1) + " 行是「" + have + "」，该写「" + sign.lines().get(i) + "」");
+                }
+            }
         }
     }
 

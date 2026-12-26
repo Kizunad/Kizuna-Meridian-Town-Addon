@@ -6,17 +6,22 @@ import dev.kizuna.meridian.story.api.JianghuSites;
 import dev.kizuna.meridian.town.TownMod;
 import dev.kizuna.meridian.town.api.TownTraits;
 import dev.kizuna.meridian.town.layout.TownLayout;
+import dev.kizuna.meridian.wildhouses.api.SettlementSource;
 import dev.kizuna.meridian.wildhouses.api.WildSettlement;
 import dev.kizuna.meridian.wildhouses.api.WildWorldgen;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.tags.TagKey;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.core.QuartPos;
 import net.minecraft.core.BlockPos;
@@ -25,9 +30,13 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
+import net.minecraft.world.level.levelgen.structure.BuiltinStructureSets;
+import net.minecraft.world.level.levelgen.structure.StructureSet;
+import net.minecraft.world.level.levelgen.structure.placement.RandomSpreadStructurePlacement;
 import net.minecraft.world.level.saveddata.SavedData;
 import net.minecraft.world.level.saveddata.SavedDataType;
 import org.slf4j.Logger;
@@ -58,6 +67,11 @@ public final class TownSites extends SavedData implements WildWorldgen.Sites {
     static final int MAX_WET = SAMPLES * SAMPLES / 4;
     /** 一个落水点折几格高差。 */
     static final int WET_COST = 4;
+    /** 挨着别的地表结构的候选点加这么多罚分：别处都放不下时才轮到它。 */
+    static final int CROWDED = 1000;
+    /** 离村庄、别的地表结构的起点至少多少区块：镇半边 6，外圈接坡 2，村庄自己往外最远约 5，别的约 2。 */
+    static final int VILLAGE_REACH = 13;
+    static final int SURFACE_REACH = 10;
 
     /** 挑定的镇址：起点区块、镇心一带的地面高、镇的脾性。 */
     public record Choice(ChunkPos chunk, int ground, TownTraits traits) {
@@ -68,24 +82,38 @@ public final class TownSites extends SavedData implements WildWorldgen.Sites {
         ).apply(instance, Choice::new));
     }
 
-    static final Codec<TownSites> CODEC = RecordCodecBuilder.create(instance -> instance.group(
+    public static final Codec<TownSites> CODEC = RecordCodecBuilder.create(instance -> instance.group(
             Choice.CODEC.optionalFieldOf("chosen").forGetter(sites -> sites.chosen),
-            Codec.BOOL.optionalFieldOf("swept", false).forGetter(sites -> sites.swept)
+            Codec.BOOL.optionalFieldOf("swept", false).forGetter(sites -> sites.swept),
+            EdgeWatch.CODEC.optionalFieldOf("edges").forGetter(sites -> Optional.of(sites.edges)),
+            Codec.LONG.listOf().optionalFieldOf("tiles", List.of()).forGetter(sites -> Arrays.stream(sites.tiles.toLongArray()).boxed().toList()),
+            BlockPos.CODEC.listOf().optionalFieldOf("boards", List.of()).forGetter(sites -> List.copyOf(sites.boards))
     ).apply(instance, TownSites::new));
     static final SavedDataType<TownSites> TYPE = new SavedDataType<>(TownMod.id("town_site"), TownSites::new, CODEC, null);
 
     /** 种子 → 挑定的镇址（空：没有一个候选点放得下）。世界生成线程、铺路推算线程共用。 */
     private static final Map<Long, Optional<Choice>> CHOSEN = new ConcurrentHashMap<>();
 
-    private Optional<Choice> chosen = Optional.empty();
+    private Optional<Choice> chosen;
     /** 半空的零碎扫过没有，见 {@link TownSweep}。 */
     private boolean swept;
+    /** 镇边各段还要不要看有没有水淌进来。 */
+    private final EdgeWatch edges;
+    /** 扫过的小块：玩家走到哪扫到哪，要好几趟才扫得完；重进世界不回头再扫，免得动到人住进来以后放的东西。 */
+    private final BitSet tiles;
+    /** 立过告示板的地方：只立一回，被人拆了不再补。 */
+    private final Set<BlockPos> boards;
 
-    public TownSites() { }
+    public TownSites() {
+        this(Optional.empty(), false, Optional.empty(), List.of(), List.of());
+    }
 
-    private TownSites(Optional<Choice> chosen, boolean swept) {
+    private TownSites(Optional<Choice> chosen, boolean swept, Optional<EdgeWatch> edges, List<Long> tiles, List<BlockPos> boards) {
         this.chosen = chosen;
         this.swept = swept;
+        this.edges = edges.orElseGet(() -> swept ? EdgeWatch.over(TownSweep.edges()) : new EdgeWatch());
+        this.tiles = BitSet.valueOf(tiles.stream().mapToLong(Long::longValue).toArray());
+        this.boards = new HashSet<>(boards);
     }
 
     // ---- 候选点 ----
@@ -122,21 +150,75 @@ public final class TownSites extends SavedData implements WildWorldgen.Sites {
     // ---- 挑 ----
 
     /** 这个世界的镇落在哪；没有放得下的为空。头一回调时量全部候选点的地，之后直接取。世界生成线程上可调。 */
-    public static Optional<Choice> choose(long seed, ChunkGenerator generator, LevelHeightAccessor accessor, RandomState random) {
+    public static Optional<Choice> choose(long seed, ChunkGenerator generator, LevelHeightAccessor accessor, RandomState random,
+                                          RegistryAccess registries) {
         return CHOSEN.computeIfAbsent(seed, key -> {
+            long began = System.nanoTime();
             Optional<JianghuSites.Layout> layout = JianghuSites.snapshot();
             Choice best = null;
             int bestScore = Integer.MAX_VALUE;
             for (ChunkPos chunk : WildWorldgen.openSites(TownStructure.KIND, seed)) {
                 int[] ground = survey(generator, accessor, random, area(chunk), layout);
-                if (ground != null && ground[1] < bestScore) {
+                if (ground == null) {
+                    continue;
+                }
+                int score = ground[1] + (crowded(seed, generator, accessor, random, registries, chunk) ? CROWDED : 0);
+                if (score < bestScore) {
                     best = new Choice(chunk, ground[0], TownTraits.FIRST);
-                    bestScore = ground[1];
+                    bestScore = score;
                 }
             }
-            LOGGER.info("江湖城镇：种子 {} 的镇址 {}，罚分 {}", seed, best, bestScore);
+            LOGGER.info("江湖城镇：种子 {} 的镇址 {}，罚分 {}，用时 {} ms", seed, best, bestScore, (System.nanoTime() - began) / 1_000_000);
             return Optional.ofNullable(best);
         });
+    }
+
+    /**
+     * 镇连外圈接坡占的地，给江湖布局让开用；还没挑的当场挑定（布局这时没定，两边同时挑会撞上，镇先占）。
+     * 这个世界不会长镇（超平坦、别的维度生成器）时为空。后台线程上可调。
+     */
+    public static List<BoundingBox> claim(ServerLevel level) {
+        var source = level.getChunkSource();
+        return choose(level.getSeed(), source.getGenerator(), level, source.randomState(), level.registryAccess()).map(choice -> {
+            TownLayout.Box area = area(choice.chunk()).grow(dev.kizuna.meridian.town.layout.TownTerrace.RING);
+            return new BoundingBox(area.x0(), level.getMinY(), area.z0(), area.x1(), level.getMaxY(), area.z1());
+        }).stream().toList();
+    }
+
+    /**
+     * 镇的地面盖不盖得到原版（或数据包）地表结构的候选起点：村庄、前哨站这些落得比镇早，镇再盖上去会留下半截屋子。
+     * 只核候选点和那里的群系，不看对方自己的地形条件，宁可多躲。野外聚落、野外地点反过来让着镇，不算。
+     */
+    public static boolean crowded(long seed, ChunkGenerator generator, LevelHeightAccessor accessor, RandomState random,
+                           RegistryAccess registries, ChunkPos chunk) {
+        for (var entry : registries.lookupOrThrow(Registries.STRUCTURE_SET).entrySet()) {
+            StructureSet set = entry.getValue();
+            if (!(set.placement() instanceof RandomSpreadStructurePlacement spread) || set.structures().stream()
+                    .map(one -> one.structure().value())
+                    .noneMatch(one -> one.step() == GenerationStep.Decoration.SURFACE_STRUCTURES && !(one instanceof SettlementSource))) {
+                continue;
+            }
+            int reach = entry.getKey().equals(BuiltinStructureSets.VILLAGES) ? VILLAGE_REACH : SURFACE_REACH;
+            int spacing = spread.spacing();
+            for (int x = Math.floorDiv(chunk.x() - reach, spacing); x <= Math.floorDiv(chunk.x() + reach, spacing); x++) {
+                for (int z = Math.floorDiv(chunk.z() - reach, spacing); z <= Math.floorDiv(chunk.z() + reach, spacing); z++) {
+                    ChunkPos start = spread.getPotentialStructureChunk(seed, x * spacing, z * spacing);
+                    if (Math.max(Math.abs(start.x() - chunk.x()), Math.abs(start.z() - chunk.z())) > reach
+                            || !spread.applyAdditionalChunkRestrictions(start.x(), start.z(), seed)) {
+                        continue;
+                    }
+                    int blockX = start.getMiddleBlockX();
+                    int blockZ = start.getMiddleBlockZ();
+                    int y = generator.getFirstOccupiedHeight(blockX, blockZ, Heightmap.Types.WORLD_SURFACE_WG, accessor, random);
+                    var biome = generator.getBiomeSource().getNoiseBiome(QuartPos.fromBlock(blockX), QuartPos.fromBlock(y),
+                            QuartPos.fromBlock(blockZ), random.sampler());
+                    if (set.structures().stream().anyMatch(one -> one.structure().value().biomes().contains(biome))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     /** 量一块地：{地面高中位数, 罚分}；压了江湖布局、落水太多、沾着不安家的地方的为 null。 */
@@ -216,9 +298,42 @@ public final class TownSites extends SavedData implements WildWorldgen.Sites {
         return swept;
     }
 
+    BitSet tiles() {
+        return tiles;
+    }
+
+    void sweptTile(int tile) {
+        tiles.set(tile);
+        setDirty();
+    }
+
+    boolean board(BlockPos at) {
+        return boards.contains(at);
+    }
+
+    void boardUp(BlockPos at) {
+        boards.add(at.immutable());
+        setDirty();
+    }
+
     void finishSweep() {
+        tiles.clear();
         swept = true;
         setDirty();
+    }
+
+    public EdgeWatch edges() {
+        return edges;
+    }
+
+    /** 这一格在不在挑定的那座镇里（按占地看，不管高低）；镇还没挑定时都不在。 */
+    public static boolean inTown(ServerLevel level, BlockPos pos) {
+        if (level.dimension() != Level.OVERWORLD) {
+            return false;
+        }
+        return data(level).chosen.map(choice -> area(choice.chunk()))
+                .filter(area -> pos.getX() >= area.x0() && pos.getX() <= area.x1() && pos.getZ() >= area.z0() && pos.getZ() <= area.z1())
+                .isPresent();
     }
 
     /** 见 {@link TownTraits#of}。 */

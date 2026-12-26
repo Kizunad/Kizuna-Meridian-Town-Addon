@@ -2,6 +2,7 @@ package dev.kizuna.meridian.town;
 
 import dev.kizuna.meridian.town.layout.TownLayout;
 import dev.kizuna.meridian.town.layout.TownTerrace;
+import dev.kizuna.meridian.town.world.TownBuilding;
 import dev.kizuna.meridian.town.world.TownGround;
 import dev.kizuna.meridian.town.world.TownLamp;
 import dev.kizuna.meridian.town.world.TownSites;
@@ -17,6 +18,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
@@ -24,6 +26,7 @@ import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.EntitySpawnReason;
@@ -33,10 +36,12 @@ import net.minecraft.world.entity.npc.villager.Villager;
 import net.minecraft.world.entity.SpawnPlacementTypes;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.structure.StructurePiece;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
 
 /**
  * 真实地形里的镇（{@code -Ptown.seed=种子 -Ptown.frames=目录}）：到镇上等它落好，录五段帧：
@@ -104,6 +109,12 @@ public final class TownClientTest implements FabricClientGameTest {
                     client.gui.hud.toggle();
                 }
             });
+            if (SCENES.equals(List.of("counter"))) {
+                counters(context, world);
+                report.insert(0, "success=true\n");
+                write();
+                return;
+            }
             WildSettlement town = arrive(context, world);
             describe(world, town);
             paving(world, town);
@@ -272,6 +283,76 @@ public final class TownClientTest implements FabricClientGameTest {
         cut(out);
         report.append(name).append(' ').append(shots.size()).append(" 帧\n");
         write();
+    }
+
+    /**
+     * 单拍铺子柜台（{@code -Ptown.scenes=counter}，不找镇址）：每座带掌柜站位的铺子单独落一份，掌柜那格站个村民，
+     * 人站在柜台外正对面拍一张，再往旁边偏一格拍一张。
+     */
+    private void counters(ClientGameTestContext context, TestSingleplayerContext world) {
+        // 缺省柜台朝北、客人在北边；这几家的柜台朝东西。
+        Map<String, Direction> sides = Map.of("tavern", Direction.WEST, "bookshop", Direction.WEST, "tea_a", Direction.WEST, "tea_b", Direction.EAST);
+        List<TownBuilding.Model> shops = world.getServer().computeOnServer(server ->
+                server.registryAccess().lookupOrThrow(net.minecraft.core.registries.Registries.STRUCTURE).listElements()
+                        .filter(entry -> entry.value() instanceof TownStructure)
+                        .flatMap(entry -> ((TownStructure) entry.value()).buildings().stream())
+                        .flatMap(building -> building.models().stream()).filter(model -> model.anchors().containsKey("counter")).toList());
+        Path out = folder("counter");
+        for (int i = 0; i < shops.size(); i++) {
+            TownBuilding.Model shop = shops.get(i);
+            String name = shop.template().getPath().substring(shop.template().getPath().lastIndexOf('/') + 1);
+            BlockPos origin = new BlockPos(i * 64, 200, 0);
+            BlockPos keeper = origin.offset(shop.anchors().get("counter").getFirst());
+            Direction side = sides.getOrDefault(name, Direction.NORTH);
+            world.getServer().runCommand("tp @a " + keeper.getX() + " 230 " + keeper.getZ());
+            context.waitTicks(40);
+            world.getServer().runOnServer(server -> {
+                ServerLevel level = server.overworld();
+                var template = level.getStructureManager().get(shop.template()).orElseThrow();
+                var size = template.getSize();
+                for (BlockPos at : BlockPos.betweenClosed(origin.offset(-4, 0, -4), origin.offset(size.getX() + 3, 0, size.getZ() + 3))) {
+                    level.setBlock(at, Blocks.STONE_BRICKS.defaultBlockState(), 2);
+                }
+                template.placeInWorld(level, origin, origin, new StructurePlaceSettings(), level.getRandom(), 2);
+                Villager villager = EntityTypes.VILLAGER.create(level, EntitySpawnReason.COMMAND);
+                villager.snapTo(keeper.getX() + 0.5, keeper.getY(), keeper.getZ() + 0.5, side.toYRot(), 0);
+                villager.setYHeadRot(side.toYRot());
+                villager.setYBodyRot(side.toYRot());
+                villager.setNoAi(true);
+                level.addFreshEntity(villager);
+            });
+            context.waitTicks(40);
+            for (int step = 0; step < 2; step++) {
+                BlockPos stand = keeper.relative(side, 2).relative(side.getClockWise(), step);
+                double floor = world.getServer().computeOnServer(server -> floor(server.overworld(), stand));
+                double dx = keeper.getX() - stand.getX();
+                double dz = keeper.getZ() - stand.getZ();
+                float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+                float pitch = (float) Math.toDegrees(-Math.atan2(keeper.getY() + 1.5 - floor - EYE, Math.hypot(dx, dz)));
+                context.runOnClient(client -> client.player.snapTo(stand.getX() + 0.5, floor, stand.getZ() + 0.5, yaw, pitch));
+                context.waitTicks(20);
+                render(world);
+                Path file = out.resolve(name + (step == 0 ? "" : "-side") + ".png");
+                context.runOnClient(client -> {
+                    client.player.setDeltaMovement(0, 0, 0);
+                    client.player.snapTo(stand.getX() + 0.5, floor, stand.getZ() + 0.5, yaw, pitch);
+                    client.player.setYHeadRot(yaw);
+                    ClientFrames.capture(client, file, WIDTH, HEIGHT);
+                });
+            }
+            report.append(name).append(" 柜台两张\n");
+        }
+    }
+
+    /** 这一格从掌柜脚那层往下，头一处站得住的高度。 */
+    private static double floor(ServerLevel level, BlockPos from) {
+        for (BlockPos at = from; at.getY() > from.getY() - 4; at = at.below()) {
+            var shape = level.getBlockState(at).getCollisionShape(level, at);
+            if (!shape.isEmpty()) {
+                return at.getY() + shape.max(Direction.Axis.Y);
+            }
+        }
+        throw new AssertionError("客人没处站 " + from);
     }
 
     private Path folder(String name) {

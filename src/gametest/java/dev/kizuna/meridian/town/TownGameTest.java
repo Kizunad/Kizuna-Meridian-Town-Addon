@@ -93,6 +93,57 @@ public final class TownGameTest {
         test.succeed();
     }
 
+    /** 柜台后站掌柜的几座，客人站哪边；没列的朝北。 */
+    private static final Map<String, Direction> CUSTOMERS = Map.of("tavern", Direction.WEST, "bookshop", Direction.WEST,
+            "tea_a", Direction.WEST, "tea_b", Direction.EAST);
+
+    /** 客人隔着柜台看得见掌柜的脸：掌柜眼睛那一层，左右各一格、往客人那边两格（三格宽），没有半格以上高的东西。 */
+    @GameTest
+    public void nothingOnTheCounterHidesTheKeeper(GameTestHelper test) {
+        ServerLevel level = test.getLevel();
+        List<String> hidden = new ArrayList<>();
+        int counters = 0;
+        for (TownBuilding building : town(level).buildings()) {
+            for (TownBuilding.Model model : building.models()) {
+                List<BlockPos> keepers = model.anchors().getOrDefault("counter", List.of());
+                if (keepers.isEmpty()) {
+                    continue;
+                }
+                counters++;
+                String name = model.template().getPath().substring(model.template().getPath().lastIndexOf('/') + 1);
+                Direction out = CUSTOMERS.getOrDefault(name, Direction.NORTH);
+                BlockPos eyes = keepers.getFirst().above();
+                Set<BlockPos> clear = new HashSet<>();
+                for (int far = 0; far <= 2; far++) {
+                    for (int side = -1; side <= 1; side++) {
+                        if (far != 0 || side != 0) {
+                            clear.add(eyes.relative(out, far).relative(out.getClockWise(), side));
+                        }
+                    }
+                }
+                var template = level.getStructureManager().getOrCreate(model.template());
+                var straight = new net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings();
+                for (var block : net.minecraft.core.registries.BuiltInRegistries.BLOCK) {
+                    // 墙上的按钮贴着墙面，不挡脸。
+                    if (block instanceof net.minecraft.world.level.block.ButtonBlock) {
+                        continue;
+                    }
+                    for (var info : template.filterBlocks(BlockPos.ZERO, straight, block)) {
+                        if (clear.contains(info.pos())) {
+                            var shape = info.state().getShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, BlockPos.ZERO);
+                            if (!shape.isEmpty() && shape.max(Direction.Axis.Y) > 0.5) {
+                                hidden.add(name + " " + info.pos().toShortString() + " " + block.getDescriptionId());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        test.assertTrue(counters >= 12, "带掌柜站位的只有 " + counters + " 座");
+        test.assertTrue(hidden.isEmpty(), "掌柜的脸被挡住：" + String.join("；", hidden));
+        test.succeed();
+    }
+
     /** 候选点只由种子定、在说好的远近里；压着江湖据点的让开。 */
     @GameTest
     public void sitesComeFromTheSeedAndYieldToTheStory(GameTestHelper test) {

@@ -62,7 +62,19 @@ public final class TownLayout {
         /** 告示板：十字口旁一处，朝大街；和街灯一样不占地（{@link TownLayout#nooks}）。 */
         BOARD,
         /** 拴马桩：每座镇门里侧街边一处，朝大街。 */
-        TETHER
+        TETHER,
+        /** 打谷场：庄子正中。从这里往下只有庄子用（{@link RuralLayout}），十字大街的镇不摆。 */
+        SQUARE,
+        /** 只落真水边：正面踩岸，背面在水里。 */
+        SHORE,
+        /** 旱地上，但要靠着水。 */
+        WATERSIDE,
+        /** 田头。 */
+        FIELD,
+        /** 庄外，离人家远远的。 */
+        OUTSKIRTS,
+        /** 出庄的路边。 */
+        ROADSIDE
     }
 
     /** 建筑的一个样子：宽是门面那边。 */

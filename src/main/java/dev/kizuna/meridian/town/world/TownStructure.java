@@ -287,7 +287,9 @@ public final class TownStructure extends Structure implements SettlementSource {
             if (!piece.getBoundingBox().intersects(chunkBB)) {
                 continue;
             }
-            for (TownBuilding.Sign sign : WildWorldgen.houseOf(piece).flatMap(this::modelOf).map(TownBuilding.Model::signs).orElse(List.of())) {
+            Optional<TownBuilding.Model> model = WildWorldgen.houseOf(piece).flatMap(this::modelOf);
+            model.ifPresent(one -> WildWorldgen.placeProps(level, chunkBB, piece, one.props()));
+            for (TownBuilding.Sign sign : model.map(TownBuilding.Model::signs).orElse(List.of())) {
                 BlockPos at = WildWorldgen.toWorld(piece, sign.at());
                 if (chunkBB.isInside(at)) {
                     TownSigns.write(level, at, sign.lines());

@@ -8,7 +8,7 @@
     "sources": "https://github.com/Kizunad/Kizuna-Meridian-Town-Addon",
     "issues": "https://github.com/Kizunad/Kizuna-Meridian-Town-Addon/issues"
   },
-  "description": "One market town per world, with an inn, shops and homes set along a crossroads and fitted to the terrain.\n每个世界一座江湖小镇：十字大街两旁是客栈、铺子和民居，顺着地势分台而建。",
+  "description": "One market town per world, with an inn, shops and homes set along a crossroads and fitted to the terrain, and farming hamlets scattered across the countryside.\n每个世界一座江湖小镇：十字大街两旁是客栈、铺子和民居，顺着地势分台而建；乡野间散落着种田打鱼的庄子。",
   "authors": [
     "Kizunad"
   ],
@@ -21,6 +21,7 @@
     "fabricloader": ">=0.20.1",
     "fabric-api": "*",
     "meridian_wild_houses": "*",
+    "meridian_decor": "*",
     "meridian_roads": "*",
     "meridian_story": "*"
   },

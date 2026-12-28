@@ -17,14 +17,17 @@ java {
 }
 
 dependencies {
-    // 屋件、镇址台账、聚落登记用野外房屋的公开入口；路面和镇的路网登记用铺路；让开江湖布局用剧情的只读门面。
+    // 屋件、镇址台账、聚落登记用野外房屋的公开入口；屋里的摆件表用陈设仓的；路面和镇的路网登记用铺路；让开江湖布局用剧情的只读门面。
     minecraft libs.minecraft
     implementation libs.fabric.loader
     implementation libs.fabric.api
     compileOnly files(kizunaWorkspace.artifact('wild-houses', '', false))
+    compileOnly files(kizunaWorkspace.artifact('decor', '', false))
     compileOnly files(kizunaWorkspace.artifact('roads', '', false))
     compileOnly files(kizunaWorkspace.artifact('story', 'fabric', false))
     testImplementation libs.junit4
+    // 庄子布局用野外房屋的纯计算部件。
+    testImplementation files(kizunaWorkspace.artifact('wild-houses', '', false))
 }
 
 tasks.withType(JavaCompile).configureEach {

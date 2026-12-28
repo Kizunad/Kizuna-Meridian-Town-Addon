@@ -46,7 +46,7 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlac
 /**
  * 真实地形里的镇（{@code -Ptown.seed=种子 -Ptown.frames=目录}）：到镇上等它落好，录五段帧：
  * aerial 绕镇一圈、street 从城门外走进大街到客栈门口（street-night 是夜里同一条路）、npc 跟着一个村民从街上走进客栈上楼到床边、night 夜里绕客栈一圈。
- * 每座的屋基、大街坡度写进 town-client.txt。
+ * 每座的屋基、大街坡度写进 town-client.txt。{@code -Ptown.scenes=rural} 不去镇上，改拍附近的几座庄子（{@link RuralFilm}）；{@code homes} 进各种民居屋里看摆件。
  */
 public final class TownClientTest implements FabricClientGameTest {
     private static final long SEED = Long.getLong("meridian.town.seed", 20261222L);
@@ -65,7 +65,7 @@ public final class TownClientTest implements FabricClientGameTest {
     /** 只拍这几段（逗号隔开）；空着就全拍。检查一样不少，只少拍片。 */
     private static final List<String> SCENES = List.of(System.getProperty("meridian.town.scenes", "").split(","));
 
-    private final StringBuilder report = new StringBuilder("种子 " + SEED + "\n");
+    final StringBuilder report = new StringBuilder("种子 " + SEED + "\n");
     private final Path frames = Path.of(System.getProperty("meridian.town.frames", "frames"));
 
     /** 旧档目录（{@code -Ptown.save=}）：给了就把这份存档拷进来打开，不建新世界。 */
@@ -115,11 +115,20 @@ public final class TownClientTest implements FabricClientGameTest {
                 write();
                 return;
             }
+            if (SCENES.equals(List.of("rural"))) {
+                new RuralFilm(this, context, world, SEED).run();
+                report.insert(0, "success=true\n");
+                write();
+                return;
+            }
             WildSettlement town = arrive(context, world);
             describe(world, town);
             paving(world, town);
             write();
             WildHouse inn = town.houses().stream().filter(house -> house.id().equals("inn")).findFirst().orElseThrow();
+            if (wanted("homes")) {
+                homes(context, world, town);
+            }
             aerial(context, world, town);
             List<Shot> walk = street(world, town, inn);
             film(context, world, "street", walk);
@@ -150,7 +159,7 @@ public final class TownClientTest implements FabricClientGameTest {
         }
     }
 
-    private void write() {
+    void write() {
         try {
             Files.writeString(FabricLoader.getInstance().getGameDir().resolve("town-client.txt"), report.toString());
         } catch (IOException error) {
@@ -242,13 +251,13 @@ public final class TownClientTest implements FabricClientGameTest {
     }
 
     /** 一帧：脚的位置和看的点。 */
-    private record Shot(double x, double y, double z, double atX, double atY, double atZ) { }
+    record Shot(double x, double y, double z, double atX, double atY, double atZ) { }
 
     private static boolean wanted(String scene) {
-        return SCENES.contains("") || SCENES.contains(scene);
+        return SCENES.contains("") || SCENES.contains("rural") || SCENES.contains(scene) || scene.startsWith("home_") && SCENES.contains("homes");
     }
 
-    private void film(ClientGameTestContext context, TestSingleplayerContext world, String name, List<Shot> shots) {
+    void film(ClientGameTestContext context, TestSingleplayerContext world, String name, List<Shot> shots) {
         if (!wanted(name)) {
             report.append(name).append(" 这次没拍\n");
             return;
@@ -355,7 +364,7 @@ public final class TownClientTest implements FabricClientGameTest {
         throw new AssertionError("客人没处站 " + from);
     }
 
-    private Path folder(String name) {
+    Path folder(String name) {
         try {
             return Files.createDirectories(frames.resolve(name));
         } catch (IOException error) {
@@ -364,13 +373,42 @@ public final class TownClientTest implements FabricClientGameTest {
     }
 
     /** 绕 (cx, cz) 转一圈。 */
-    private static List<Shot> orbit(double cx, double cz, double y, double atY, double radius, int count) {
+    static List<Shot> orbit(double cx, double cz, double y, double atY, double radius, int count) {
         List<Shot> shots = new ArrayList<>();
         for (int i = 0; i < count; i++) {
             double angle = Math.TAU * i / count;
             shots.add(new Shot(cx + Math.cos(angle) * radius, y, cz + Math.sin(angle) * radius, cx, atY, cz));
         }
         return shots;
+    }
+
+    /** 站在屋里一处原地看一圈。 */
+    static List<Shot> pan(BlockPos at, int count) {
+        List<Shot> shots = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            double angle = Math.TAU * i / count;
+            shots.add(new Shot(at.getX() + 0.5, at.getY(), at.getZ() + 0.5, at.getX() + 0.5 + Math.cos(angle) * 4, at.getY() + 1.1, at.getZ() + 0.5 + Math.sin(angle) * 4));
+        }
+        return shots;
+    }
+
+    /** 每种大小的民居挑一座，白天夜里各在屋里看一圈，看摆件齐不齐。 */
+    private void homes(ClientGameTestContext context, TestSingleplayerContext world, WildSettlement town) {
+        java.util.Map<String, WildHouse> looks = new java.util.TreeMap<>();
+        for (WildHouse house : town.houses()) {
+            var box = house.bounds();
+            if (house.id().startsWith("home_") && house.anchor("work").isPresent()) {
+                looks.putIfAbsent(house.id().split("#")[0] + "-" + Math.min(box.getXSpan(), box.getZSpan()) + "x" + Math.max(box.getXSpan(), box.getZSpan()), house);
+            }
+        }
+        for (var time : java.util.Map.of("day", 4000, "night", 18000).entrySet()) {
+            world.getServer().runCommand("time set " + time.getValue());
+            context.waitTicks(20);
+            looks.forEach((name, house) -> film(context, world, name + "-" + time.getKey(), pan(house.anchor("work").orElseThrow(), 60)));
+        }
+        report.append("民居 ").append(looks.keySet()).append('\n');
+        world.getServer().runCommand("time set 4000");
+        context.waitTicks(20);
     }
 
     private void aerial(ClientGameTestContext context, TestSingleplayerContext world, WildSettlement town) {

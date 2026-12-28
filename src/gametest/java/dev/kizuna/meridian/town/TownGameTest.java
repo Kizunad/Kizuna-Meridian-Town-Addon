@@ -521,7 +521,7 @@ public final class TownGameTest {
     }
 
     /** 一个村民从街上真走进屋、到头一张床边（光寻路通不算，门框、台阶会卡身子）。 */
-    private static final class Walk {
+    static final class Walk {
         private static final int LIMIT = 1600;
         private final String label;
         private final String house;
@@ -541,6 +541,10 @@ public final class TownGameTest {
             walker = walker(level, street(level, house));
             walker.getBrain().removeAllBehaviors();
             level.addFreshEntity(walker);
+        }
+
+        String house() {
+            return house;
         }
 
         boolean over(ServerLevel level) {
@@ -741,7 +745,8 @@ public final class TownGameTest {
             want = joined(want, have, at, piece.getBoundingBox());
             // 测试世界里落屋时还没算光，庄稼当场掉；世界生成里有没有掉由客户端那条数。
             // 床跨在两个区块上时，后落的区块整地会惊动先落的那半截（活世界才有的邻格更新），同样留给客户端数。
-            if (!want.equals(have) && !(want.isAir() && have.isAir()) && !(want.getBlock() instanceof net.minecraft.world.level.block.CropBlock)
+            // 模板里空着的格子会摆上摆件。
+            if (!want.equals(have) && !(want.isAir() && (have.isAir() || prop(have))) && !(want.getBlock() instanceof net.minecraft.world.level.block.CropBlock)
                     && !splitBed(want, at)) {
                 if (wrong++ == 0) {
                     first = local.toShortString() + " 该是 " + want + "，是 " + have;
@@ -775,7 +780,7 @@ public final class TownGameTest {
     }
 
     /** 篱笆、墙朝占地外头的那几面，跟着外头的东西连（街灯的石座挨着院篱笆），不算和模板不同。 */
-    private static BlockState joined(BlockState want, BlockState have, BlockPos at, net.minecraft.world.level.levelgen.structure.BoundingBox box) {
+    static BlockState joined(BlockState want, BlockState have, BlockPos at, net.minecraft.world.level.levelgen.structure.BoundingBox box) {
         if (!want.is(have.getBlock())) {
             return want;
         }
@@ -788,8 +793,13 @@ public final class TownGameTest {
         return want;
     }
 
+    /** 另外摆的家什，占的是模板里的空格；椅凳这些不是同一种方块类，按出处认。 */
+    static boolean prop(BlockState state) {
+        return net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock()).getNamespace().equals("meridian_decor");
+    }
+
     /** 这半截床的另一半在隔壁区块。 */
-    private static boolean splitBed(BlockState state, BlockPos at) {
+    static boolean splitBed(BlockState state, BlockPos at) {
         if (!(state.getBlock() instanceof BedBlock)) {
             return false;
         }
@@ -803,7 +813,7 @@ public final class TownGameTest {
     }
 
     /** 功能点站得住人；正门那一格外头真有门板。 */
-    private static void anchors(ServerLevel level, WildHouse house, List<String> problems) {
+    static void anchors(ServerLevel level, WildHouse house, List<String> problems) {
         if (house.door() && BlockPos.betweenClosedStream(house.entrance().offset(-1, 0, -1), house.entrance().offset(1, 0, 1))
                 .noneMatch(at -> level.getBlockState(at).is(BlockTags.WOODEN_DOORS))) {
             problems.add(house.id() + " 正门 " + house.entrance() + " 旁边没有木门");
@@ -864,7 +874,7 @@ public final class TownGameTest {
     }
 
     /** 会开门的人从街上走得到正门里、每个功能点、每张床边。 */
-    private static void reach(ServerLevel level, WildHouse house, List<String> problems) {
+    static void reach(ServerLevel level, WildHouse house, List<String> problems) {
         BlockPos street = street(level, house);
         Villager walker = walker(level, street);
         List<WildHouse.Anchor> goals = new ArrayList<>(house.anchors());

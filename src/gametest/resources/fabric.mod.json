@@ -5,7 +5,8 @@
   "environment": "*",
   "entrypoints": {
     "fabric-gametest": [
-      "dev.kizuna.meridian.town.TownGameTest"
+      "dev.kizuna.meridian.town.TownGameTest",
+      "dev.kizuna.meridian.town.RuralGameTest"
     ]
   },
   "depends": {

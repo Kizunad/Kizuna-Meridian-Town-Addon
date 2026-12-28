@@ -50,6 +50,8 @@ public final class TownMod implements ModInitializer {
         WildWorldgen.clearTrees(TownStructure.KIND, TownTerrace.RING);
         WildWorldgen.preloadTemplates(MOD_ID);
         JianghuSites.keepClear(TownSites::claim);
+        // 本仓同时依赖剧情和野外房屋，两边互相认不得，让野外地点避开剧情场地由这里接。
+        WildWorldgen.reserve((seed, bounds) -> TownSites.onStory(JianghuSites.snapshot(), bounds));
         RoadTowns.register(TownStructure.SET, TownStructure.KIND, NAME);
         ServerLevelEvents.LOAD.register((server, level) -> TownSites.load(level));
         ServerTickEvents.END_SERVER_TICK.register(server -> {

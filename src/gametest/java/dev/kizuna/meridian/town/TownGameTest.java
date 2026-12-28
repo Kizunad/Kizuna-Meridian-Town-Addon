@@ -70,6 +70,27 @@ public final class TownGameTest {
     private static final long SEED = 20261222L;
     private static final int SHOWN = 12;
 
+    /** 野外地点让开剧情场地：压着、挨得太近的不许落，隔开了的、已经不放的小件不拦；真布局上每处场地都拦得住。 */
+    @GameTest
+    public void wildSitesKeepOffStoryGround(GameTestHelper test) {
+        var inn = new BoundingBox(0, 60, 0, 30, 80, 30);
+        var shrine = new BoundingBox(200, 60, 0, 205, 66, 5);
+        var dropped = new BoundingBox(400, 60, 0, 405, 66, 5);
+        var layout = Optional.of(new JianghuSites.Layout(
+                List.of(new JianghuSites.Site("start", "村子", BlockPos.ZERO, Optional.empty(), false),
+                        new JianghuSites.Site("qingjiang", "清江渡", new BlockPos(15, 60, 15), Optional.of(inn), true)),
+                List.of(), List.of(new JianghuSites.Wayside("shrine", "shrine", 0, shrine, Rotation.NONE, false),
+                        new JianghuSites.Wayside("shrine", "shrine", 0, dropped, Rotation.NONE, true)), List.of()));
+        test.assertTrue(TownSites.onStory(layout, new BoundingBox(31, 100, 0, 40, 110, 9)), "紧贴着渡口也放行了");
+        test.assertTrue(TownSites.onStory(layout, new BoundingBox(200, 0, 10, 209, 9, 19)), "离土地庙几格也放行了");
+        test.assertFalse(TownSites.onStory(layout, new BoundingBox(60, 60, 0, 69, 70, 9)), "隔着三十格还拦");
+        test.assertFalse(TownSites.onStory(layout, new BoundingBox(400, 60, 0, 409, 70, 9)), "已经不放的小件还拦");
+        test.assertFalse(TownSites.onStory(Optional.empty(), inn), "没有布局时不该拦");
+        JianghuSites.snapshot().ifPresent(real -> real.sites().stream().flatMap(site -> site.bounds().stream()).forEach(box ->
+                test.assertTrue(WildWorldgen.reserved(test.getLevel().getSeed(), box), "没登记：剧情场地 " + box + " 上还能落野外地点")));
+        test.succeed();
+    }
+
     private static TownStructure town(ServerLevel level) {
         return (TownStructure) level.registryAccess().lookupOrThrow(Registries.STRUCTURE).getValue(TownStructure.KIND);
     }

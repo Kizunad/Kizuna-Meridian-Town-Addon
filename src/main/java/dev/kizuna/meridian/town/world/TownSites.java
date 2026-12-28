@@ -186,6 +186,14 @@ public final class TownSites extends SavedData implements WildWorldgen.Sites {
     }
 
     /**
+     * 这处范围压不压着、挨不挨着剧情场地和路边小件，空出的宽和镇一样。剧情场地不走原版结构生成，野外地点推算不到，要在这里拦；
+     * 布局还没定时先放行，那时长出来的由剧情那边的新地判断避开。
+     */
+    public static boolean onStory(Optional<JianghuSites.Layout> layout, BoundingBox bounds) {
+        return !clearOfStory(new TownLayout.Box(bounds.minX(), bounds.minZ(), bounds.maxX(), bounds.maxZ()), layout);
+    }
+
+    /**
      * 镇的地面盖不盖得到原版（或数据包）地表结构的候选起点：村庄、前哨站这些落得比镇早，镇再盖上去会留下半截屋子。
      * 只核候选点和那里的群系，不看对方自己的地形条件，宁可多躲。野外聚落、野外地点反过来让着镇，不算。
      */
